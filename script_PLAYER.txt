@@ -1,0 +1,99 @@
+// ============================================
+// PLAYER - Информация о спортсмене (SPRINT)
+// Версия: 3.0 с кэшированием startlist
+// ============================================
+
+source("C:/ClassX_Applications_v8/shared/script/BIATHLON/BiathlonUtils.bsh");
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+// === ИНИЦИАЛИЗАЦИЯ LBScript ===
+java.util.HashMap myLBScript = null;
+try { 
+    myLBScript = (java.util.HashMap) LBScript; 
+} catch(Exception ex) { 
+    myLBScript = new java.util.HashMap(); 
+}
+if (myLBScript.get("interrupted") == null) {
+    myLBScript.put("interrupted", Boolean.FALSE);
+}
+LBScript = myLBScript;
+
+// === ЗАГРУЗКА КОНФИГУРАЦИИ ===
+final String CONFIG_PATH = "C:/BIATHLON/2026/SPRINT/config.json";
+
+try {
+    loadAppConfig(CONFIG_PATH);
+} catch (Exception e) {
+    print("❌ Не удалось загрузить config.json: " + e.getMessage());
+    return;
+}
+
+String startlistSource = resolveDataSource("startlist.json", "startlist");
+
+// === ПАРАМЕТРЫ ШАБЛОНА ===
+final String TEMPLATE_OBJECT = "PLAYER";
+
+try {
+    // Очистка шаблона
+    LBControl.setTemplateObjectValue(TEMPLATE_OBJECT, "NUMBER", "");
+    LBControl.setTemplateObjectValue(TEMPLATE_OBJECT, "NAME", "");
+
+    global.PLAYER = "";
+
+    // Получение номера спортсмена из поля шаблона
+    it.classx.remoteprotocol.RemoteCommandResult res1 = LBControl.getTemplateObjectValue(TEMPLATE_OBJECT, "player_num_field");
+    String playerNum = null;
+    
+    if (res1 != null) {
+        String rawResult = res1.getResult();
+        playerNum = it.classx.util.Parser.tokenize(rawResult);
+    }
+    
+    if (playerNum == null || playerNum.trim().isEmpty()) {
+        print("⚠️ Номер спортсмена не указан в шаблоне");
+        return;
+    }
+    
+    playerNum = playerNum.trim();
+    global.PLAYER = playerNum;
+
+    // === ПОИСК СПОРТСМЕНА В КЭШИРОВАННОМ STARTLIST ===
+    JSONObject foundPlayer = findAthleteInStartlist(playerNum, startlistSource);
+
+    if (foundPlayer != null) {
+        // Спортсмен найден - извлекаем данные
+        String firstname = foundPlayer.optString("firstname", "").trim();
+        String lastname = foundPlayer.optString("lastname", "").trim().toUpperCase();
+        String region = foundPlayer.optString("Region", "").trim();
+
+        // Формирование строки номера с точкой
+        String numberWithDot = playerNum + ".";
+        
+        // Формирование полного имени
+        StringBuilder combined = new StringBuilder();
+        
+        if (!firstname.isEmpty() || !lastname.isEmpty()) {
+            combined.append((firstname + " " + lastname).trim());
+        }
+        
+        if (!region.isEmpty()) {
+            if (combined.length() > 0) combined.append(" ");
+            combined.append("(").append(region).append(")");
+        }
+
+        // Запись в шаблон
+        LBControl.setTemplateObjectValue(TEMPLATE_OBJECT, "NUMBER", numberWithDot);
+        LBControl.setTemplateObjectValue(TEMPLATE_OBJECT, "NAME", combined.toString().trim());
+
+    } else {
+        // Спортсмен не найден
+        print("⚠️ Спортсмен #" + playerNum + " не найден в startlist");
+        global.PLAYER = "";
+    }
+
+} catch (Exception e) {
+    print("❌ Ошибка: " + e.getMessage());
+    global.PLAYER = "";
+}
