@@ -1,0 +1,167 @@
+// ============================================
+// Script_1_LOOP - Цикл мониторинга на 1-м этапе (SPRINT)
+// Версия: 3.0 с кэшированием startlist
+// ============================================
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.time.LocalTime;
+import java.time.temporal.ChronoUnit;
+
+// === ЗАГРУЗКА ОБЩИХ УТИЛИТ ===
+source("C:/ClassX_Applications_v8/shared/script/BIATHLON/BiathlonUtils.bsh");
+
+// === ИНИЦИАЛИЗАЦИЯ LBScript ===
+java.util.HashMap myLBScript = null;
+try { myLBScript = (java.util.HashMap) LBScript; } catch(Exception ex) { myLBScript = new java.util.HashMap(); }
+if (myLBScript.get("interrupted") == null) myLBScript.put("interrupted", Boolean.FALSE);
+LBScript = myLBScript;
+
+// === ЗАГРУЗКА CONFIG ===
+final String CONFIG_PATH = "C:/BIATHLON/2026/SPRINT/config.json";
+try { loadAppConfig(CONFIG_PATH); } catch (Throwable e) { 
+    print("⚠️ loadAppConfig: " + e.getMessage()); 
+    return;
+}
+
+String startlistSource = resolveDataSource("startlist.json", "startlist");
+String shooting1Source = resolveDataSource("shooting1.json", "shooting1");
+
+// === ОСНОВНОЙ КОД ===
+try {
+    // Получение номера спортсмена из шаблона
+    it.classx.remoteprotocol.RemoteCommandResult res1 = LBControl.getTemplateObjectValue("stat_player", "player_num_field");
+    String playerNum = (res1 != null) ? it.classx.util.Parser.tokenize(res1.getResult()) : null;
+    if (playerNum == null || playerNum.trim().isEmpty()) {
+        print("⚠️ Номер спортсмена не найден в поле шаблона");
+        return;
+    }
+    playerNum = playerNum.trim();
+
+    // === ПОЛУЧЕНИЕ ВРЕМЕНИ СТАРТА ИЗ КЭШИРОВАННОГО STARTLIST ===
+    LocalTime startLocal = null;
+    
+    try {
+        JSONObject foundStartRow = findAthleteInStartlist(playerNum, startlistSource);
+        
+        if (foundStartRow != null) {
+            String startTimeStr = foundStartRow.optString("StartTime", "");
+            startLocal = parseLocalTime(startTimeStr);
+            
+            if (startLocal == null) {
+                print("⚠️ Не удалось распарсить StartTime '" + startTimeStr + "' у спортсмена #" + playerNum);
+            }
+        } else {
+            print("⚠️ В startlist не найден ряд для спортсмена #" + playerNum);
+        }
+    } catch (Exception e) {
+        print("⚠️ Ошибка при получении startlist из кэша: " + e.getMessage());
+    }
+
+    // === ОСНОВНОЙ ЦИКЛ МОНИТОРИНГА SHOOTING1 ===
+    while (!((Boolean)LBScript.get("interrupted")).booleanValue()) {
+        try {
+            String shootingJson = loadData(shooting1Source);
+            if (shootingJson == null || shootingJson.trim().isEmpty()) {
+                Thread.sleep(1000);
+                continue;
+            }
+
+            JSONObject shootingJsonObject;
+            try {
+                shootingJsonObject = new JSONObject(shootingJson);
+            } catch (Exception je) {
+                Thread.sleep(1000);
+                continue;
+            }
+
+            if (!shootingJsonObject.has("rows")) {
+                Thread.sleep(1000);
+                continue;
+            }
+
+            JSONArray shootingRows = shootingJsonObject.getJSONArray("rows");
+            if (shootingRows.length() == 0) {
+                Thread.sleep(1000);
+                continue;
+            }
+
+            // Поиск спортсмена по bib
+            JSONObject foundShootingData = null;
+            for (int i = 0; i < shootingRows.length(); i++) {
+                JSONObject row = shootingRows.getJSONObject(i);
+                try {
+                    if (normalizeBib(row.opt("bib")).equals(playerNum)) {
+                        foundShootingData = row;
+                        break;
+                    }
+                } catch (Exception ex) {}
+            }
+
+            if (foundShootingData != null) {
+                // === СПОРТСМЕН НАЙДЕН — ПОКАЗЫВАЕМ РЕЗУЛЬТАТ ===
+                String rank = foundShootingData.optString("rank", "");
+                String gap = foundShootingData.optString("gap", "");
+                String time = foundShootingData.optString("time", "");
+
+                long gapMillis = parseDurationMillis(gap);
+                long timeMillis = parseDurationMillis(time);
+
+                String formattedGap = (!gap.isEmpty()) ? formatGapWithPlus(gap) : "";
+                String formattedTime = (timeMillis >= 0) ? formatDurationForDisplay(timeMillis, false) : formatDurationForDisplay(parseDurationMillis(time), false);
+
+                // Остановить таймеры
+                try { LBControl.stopContent("timer_PURSUIT_minus"); } catch (Exception e) {}
+                try { LBControl.stopContent("MediaText_MINUS"); } catch (Exception e) {}
+                try { LBControl.stopContent("MediaText_PLUS"); } catch (Exception e) {}
+
+                LBControl.setTemplateObjectVisible("stat_player", "Group_TIME", true);
+                if ("1".equals(rank)) {
+                    LBControl.setTemplateObjectValue("stat_player", "GAP", "");
+                    LBControl.setTemplateObjectValue("stat_player", "TIME", formattedTime);
+                } else {
+                    LBControl.setTemplateObjectValue("stat_player", "TIME", "");
+                    LBControl.setTemplateObjectValue("stat_player", "GAP", formattedGap);
+                }
+                LBControl.setTemplateObjectValue("stat_player", "Number_PLACE", rank);
+
+                LBControl.playContent("Script_TOP_1_ETAP_SPRINT");
+                try { LBControl.stopContent("Script_1_begin"); } catch (Exception e) {}
+                
+                break; // выходим из цикла мониторинга
+                
+            } else {
+                // === СПОРТСМЕН ЕЩЁ НЕ В SHOOTING1 — РАССЧИТЫВАЕМ ОТСТАВАНИЕ ===
+                String leaderTimeStr = shootingRows.getJSONObject(0).optString("time", "");
+                long leaderMillis = parseDurationMillis(leaderTimeStr);
+                if (leaderMillis == -1) {
+                    Thread.sleep(1000);
+                    continue;
+                }
+
+                if (startLocal == null) {
+                    Thread.sleep(1000);
+                    continue;
+                }
+
+                LocalTime now = LocalTime.now();
+                long elapsedMillis = ChronoUnit.MILLIS.between(startLocal, now);
+                long gapToLeaderMillis = elapsedMillis - leaderMillis;
+                global.GAP_FR_1 = gapToLeaderMillis / 1000;
+
+                Thread.sleep(1000);
+            }
+
+        } catch (InterruptedException ie) {
+            print("Скрипт прерван");
+            break;
+        } catch (Exception ex) {
+            print("❌ Ошибка в цикле мониторинга: " + ex.getMessage());
+            try { Thread.sleep(1000); } catch (InterruptedException ie) { break; }
+        }
+    }
+
+} catch (Exception e) {
+    print("❌ Критическая ошибка: " + e.getMessage());
+    e.printStackTrace();
+}
