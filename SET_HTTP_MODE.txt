@@ -1,0 +1,39 @@
+// ============================================
+// SPRINT: УСТАНОВИТЬ HTTP РЕЖИМ
+// Читает настройки из config.json
+// ============================================
+import java.io.File;
+import java.io.FileWriter;
+import java.io.FileInputStream;
+import java.io.InputStreamReader;
+import java.io.BufferedReader;
+import org.json.JSONObject;
+
+final String CONFIG_PATH = "C:/BIATHLON/2026/SPRINT/config.json";
+
+// === Чтение конфига ===
+File configFile = new File(CONFIG_PATH);
+if (!configFile.exists()) {
+    print("❌ Конфиг не найден: " + CONFIG_PATH);
+    return;
+}
+BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(configFile), "UTF-8"));
+StringBuilder sb = new StringBuilder();
+String line;
+while ((line = reader.readLine()) != null) { sb.append(line); }
+reader.close();
+JSONObject config = new JSONObject(sb.toString());
+
+String dataPath = config.getString("dataPath");
+String httpUrl = config.getString("httpUrl");
+
+// === Создаём флаг HTTP ===
+File httpFlag = new File(dataPath + "USE_HTTP.flag");
+FileWriter writer = new FileWriter(httpFlag);
+writer.write(httpUrl);
+writer.close();
+
+print("✅ SPRINT: HTTP режим");
+print("   URL: " + httpUrl);
+print("   Путь данных: " + dataPath);
+print("   Конфиг: " + CONFIG_PATH);
