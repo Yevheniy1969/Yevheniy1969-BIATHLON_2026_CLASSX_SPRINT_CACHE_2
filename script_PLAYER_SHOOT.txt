@@ -1,0 +1,306 @@
+// ============================================
+// PLAYER_SHOOT - Данные стрельбы (SPRINT)
+// Версия: 3.0 - обновлено для BiathlonUtils v2.0
+// ============================================
+
+source("C:/ClassX_Applications_v8/shared/script/BIATHLON/BiathlonUtils.bsh");
+
+import org.json.JSONObject;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+// === ИНИЦИАЛИЗАЦИЯ LBScript ===
+java.util.HashMap myLBScript = null;
+try { 
+    myLBScript = (java.util.HashMap) LBScript; 
+} catch(Exception ex) { 
+    myLBScript = new java.util.HashMap(); 
+}
+if (myLBScript.get("interrupted") == null) {
+    myLBScript.put("interrupted", Boolean.FALSE);
+}
+LBScript = myLBScript;
+
+print("=== PLAYER_SHOOT === Инициализация");
+
+// Конфиг
+final String CONFIG_PATH = "C:/BIATHLON/2026/SPRINT/config.json";
+
+// Параметры шаблона
+final String TEMPLATE_NAME = "formation_local";
+final String GROUP_NAME = "Group_FLAP_1";
+final String[] MISS_INDICATORS = {"SH_1", "SH_2", "SH_3", "SH_4", "SH_5"};
+final String[] FLAP_KEYS = {"1-FLAP_1_0", "1-FLAP_2_0", "1-FLAP_3_0", "1-FLAP_4_0", "1-FLAP_5_0"};
+
+String IMG_BLACK = "";
+String IMG_WHITE = "";
+
+// Загрузка конфигурации
+String basePath = null;
+String baseUrl = null;
+String shootingFile = null;
+String shootingLocalFile = null;
+
+try {
+    loadAppConfig(CONFIG_PATH);
+    
+    // Получаем параметры из APP_CONFIG
+    basePath = APP_CONFIG.optString("dataPath", null);
+    baseUrl  = APP_CONFIG.optString("shootingUrl", null);
+    shootingFile = APP_CONFIG.optString("shootingFile", null);
+    shootingLocalFile = APP_CONFIG.optString("shootingLocalFile", null);
+    IMG_BLACK = APP_CONFIG.optString("imgBlack", "");
+    IMG_WHITE = APP_CONFIG.optString("imgWhite", "");
+} catch (Exception e) {
+    print("❌ Не удалось загрузить config.json: " + e.getMessage());
+    return;
+}
+
+if (basePath == null || basePath.trim().isEmpty() || 
+    baseUrl == null || baseUrl.trim().isEmpty() ||
+    shootingFile == null || shootingFile.trim().isEmpty() || 
+    shootingLocalFile == null || shootingLocalFile.trim().isEmpty()) {
+    print("❌ В config.json отсутствуют обязательные параметры (dataPath/shootingUrl/shootingFile/shootingLocalFile)");
+    return;
+}
+
+if (!basePath.endsWith("/") && !basePath.endsWith("\\")) {
+    basePath = basePath + "/";
+}
+if (!baseUrl.endsWith("/")) {
+    baseUrl = baseUrl + "/";
+}
+
+java.io.File httpFlag = new java.io.File(basePath + "USE_HTTP_SHOOTING.flag");
+final String dataSource = httpFlag.exists() ? (baseUrl + shootingFile) : (basePath + shootingLocalFile);
+
+print("Режим: " + (httpFlag.exists() ? "http" : "local") + ", Источник: " + dataSource);
+
+// Состояние
+String lastPlayerNum = "";
+String[] lastFlaps = {"0","0","0","0","0"};
+String lastShots = "0";
+
+boolean DEBUG = false;
+void debug(String msg) { 
+    if (DEBUG) print("[DEBUG] " + msg); 
+}
+
+void resetMissIndicators() {
+    try {
+        for (String indicator : MISS_INDICATORS) {
+            LBControl.setTemplateObjectValue(TEMPLATE_NAME, indicator, "0");
+        }
+    } catch (Exception e) {
+        print("⚠️ Ошибка сброса индикаторов: " + e.getMessage());
+    }
+}
+
+void updateState(String playerNum, String[] flaps, String shots) {
+    lastPlayerNum = playerNum;
+    lastShots = shots;
+    for (int i = 0; i < 5; i++) {
+        lastFlaps[i] = flaps[i];
+    }
+}
+
+String extractTag(String block, String tag) {
+    if (block == null) return "";
+    Pattern p = Pattern.compile("<\\s*" + Pattern.quote(tag) + "\\s*>\\s*([^<]*)\\s*<\\s*/\\s*" + Pattern.quote(tag) + "\\s*>", 
+                                Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    Matcher m = p.matcher(block);
+    if (m.find()) {
+        return m.group(1).trim();
+    }
+    return "";
+}
+
+try {
+    // Начальное состояние
+    try { 
+        LBControl.setTemplateObjectVisible(TEMPLATE_NAME, GROUP_NAME, false); 
+    } catch (Exception ignore) {}
+    
+    resetMissIndicators();
+    print("✓ Инициализация завершена (PLAYER_SHOOT)");
+
+    while (!((Boolean)LBScript.get("interrupted")).booleanValue()) {
+        try {
+            // Текущий игрок из глобальной переменной
+            String playerNum = "";
+            try { 
+                Object p = global.PLAYER; 
+                if (p != null) {
+                    playerNum = String.valueOf(p).trim(); 
+                }
+            } catch (Exception ex) {}
+
+            if (playerNum == null || playerNum.isEmpty()) {
+                if (!lastPlayerNum.isEmpty()) {
+                    try { 
+                        LBControl.setTemplateObjectVisible(TEMPLATE_NAME, GROUP_NAME, false); 
+                    } catch (Exception ignore) {}
+                    resetMissIndicators();
+                    lastPlayerNum = "";
+                }
+                Thread.sleep(500);
+                continue;
+            }
+
+            // Загрузка XML
+            String xml;
+            try { 
+                xml = loadData(dataSource); 
+                debug("Получены данные стрельбы длина=" + (xml==null ? 0 : xml.length())); 
+            } catch (Exception ex) {
+                print("⚠️ Ошибка загрузки данных стрельбы: " + ex.getMessage());
+                Thread.sleep(1000);
+                continue;
+            }
+            
+            if (xml == null || xml.trim().isEmpty()) { 
+                Thread.sleep(1000); 
+                continue; 
+            }
+
+            // Поиск блока <lane>...</lane> для спортсмена
+            Pattern lanePattern = Pattern.compile("<\\s*lane\\b[^>]*>(.*?)<\\s*/\\s*lane\\s*>", 
+                                                  Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+            Matcher laneMatcher = lanePattern.matcher(xml);
+            boolean dataFound = false;
+
+            while (laneMatcher.find() && !((Boolean)LBScript.get("interrupted")).booleanValue()) {
+                String laneBlock = laneMatcher.group(1);
+                String number = extractTag(laneBlock, "number");
+                if (number == null) number = "";
+                
+                try {
+                    if (normalizeBib(number).equals(normalizeBib(playerNum))) {
+                        dataFound = true;
+                        debug("Найдены данные стрельбы для #" + playerNum);
+
+                        String[] flaps = new String[5];
+                        for (int i = 0; i < 5; i++) {
+                            flaps[i] = extractTag(laneBlock, "flap" + (i+1));
+                            if (flaps[i] == null || flaps[i].isEmpty()) {
+                                flaps[i] = "0";
+                            }
+                            flaps[i] = flaps[i].replaceAll("\\D", "");
+                            if (flaps[i].isEmpty()) {
+                                flaps[i] = "0";
+                            }
+                        }
+
+                        String shots = extractTag(laneBlock, "shots");
+                        if (shots == null || shots.isEmpty()) {
+                            shots = "0";
+                        }
+                        shots = shots.replaceAll("[^0-9]", "");
+                        if (shots.isEmpty()) {
+                            shots = "0";
+                        }
+
+                        boolean changed = false;
+                        if (!normalizeBib(playerNum).equals(normalizeBib(lastPlayerNum))) {
+                            changed = true;
+                        }
+                        if (!shots.equals(lastShots)) {
+                            changed = true;
+                        }
+                        for (int i = 0; i < 5; i++) {
+                            if (!flaps[i].equals(lastFlaps[i])) { 
+                                changed = true; 
+                                break; 
+                            }
+                        }
+
+                        if (changed) {
+                            debug("Обновление: shots=" + shots + " flaps=" + java.util.Arrays.toString(flaps));
+
+                            // Батч-обновление картинок
+                            for (int i = 0; i < 5; i++) {
+                                try {
+                                    String img = "1".equals(flaps[i]) ? IMG_WHITE : IMG_BLACK;
+                                    if (img == null) img = "";
+                                    LBControl.setTemplateObjectValue(TEMPLATE_NAME, FLAP_KEYS[i], img);
+                                } catch (Exception e) {
+                                    print("⚠️ Ошибка установки картинки для flap " + (i+1) + ": " + e.getMessage());
+                                }
+                            }
+
+                            int shotsCount = 0;
+                            try { 
+                                shotsCount = Integer.parseInt(shots); 
+                            } catch (Exception e) { 
+                                shotsCount = 0; 
+                            }
+                            
+                            int hits = 0;
+                            for (int i = 0; i < 5; i++) {
+                                if ("1".equals(flaps[i])) hits++;
+                            }
+                            int misses = Math.max(0, Math.min(5, shotsCount - hits));
+
+                            if (shotsCount > 0) {
+                                print("📊 №" + playerNum + ": выстрелов=" + shotsCount + ", попаданий=" + hits + ", промахов=" + misses);
+                            }
+
+                            // Сброс и установка индикаторов промахов
+                            resetMissIndicators();
+                            for (int i = 0; i < misses && i < MISS_INDICATORS.length; i++) {
+                                try { 
+                                    LBControl.setTemplateObjectValue(TEMPLATE_NAME, MISS_INDICATORS[i], "100"); 
+                                } catch (Exception e) {}
+                            }
+
+                            updateState(playerNum, flaps, shots);
+                        }
+
+                        break; // найден нужный lane
+                    }
+                } catch (Exception ex) { /* ignore per-lane */ }
+            } // end lanes
+
+            if (dataFound) {
+                try { 
+                    LBControl.setTemplateObjectVisible(TEMPLATE_NAME, GROUP_NAME, true); 
+                } catch (Exception e) {}
+            } else {
+                if (!lastPlayerNum.isEmpty()) {
+                    try { 
+                        LBControl.setTemplateObjectVisible(TEMPLATE_NAME, GROUP_NAME, false); 
+                    } catch (Exception e) {}
+                    resetMissIndicators();
+                    lastPlayerNum = "";
+                    lastShots = "0";
+                }
+            }
+
+            // Небольшая пауза (~500ms)
+            for (int i = 0; i < 5 && !((Boolean)LBScript.get("interrupted")).booleanValue(); i++) {
+                Thread.sleep(100);
+            }
+
+        } catch (InterruptedException ie) {
+            print("Скрипт прерван");
+            break;
+        } catch (Exception ex) {
+            print("⚠️ Ошибка в цикле PLAYER_SHOOT: " + ex.getMessage());
+            try {
+                LBControl.setTemplateObjectVisible(TEMPLATE_NAME, GROUP_NAME, false);
+                resetMissIndicators();
+            } catch (Exception e) {}
+            Thread.sleep(1000);
+        }
+    } // end while
+
+} catch (Exception e) {
+    print("❌ Критическая ошибка PLAYER_SHOOT: " + e.getMessage());
+    e.printStackTrace();
+} finally {
+    try { 
+        LBControl.setTemplateObjectVisible(TEMPLATE_NAME, GROUP_NAME, false); 
+        resetMissIndicators(); 
+    } catch (Exception ex) {}
+    print("✅ PLAYER_SHOOT завершён");
+}
