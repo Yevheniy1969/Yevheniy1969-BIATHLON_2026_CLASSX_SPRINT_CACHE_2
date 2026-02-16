@@ -1,0 +1,89 @@
+// FINAL_11-20 (compact) — места 11..20
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.time.LocalTime;
+import java.util.Locale;
+source("C:/ClassX_Applications_v8/shared/script/BIATHLON/BiathlonUtils.bsh");
+java.util.HashMap myLBScript = null;
+try { myLBScript = (java.util.HashMap) LBScript; } catch (Throwable t) { myLBScript = new java.util.HashMap(); }
+if (myLBScript.get("interrupted") == null) myLBScript.put("interrupted", Boolean.FALSE);
+LBScript = myLBScript;
+final String CONFIG_PATH = "C:/BIATHLON/2026/SPRINT/config.json";
+try { loadAppConfig(CONFIG_PATH); } catch (Throwable t) {}
+final String TEMPLATE_NAME = "FINAL_11-20";
+final int START_INDEX = 10;
+final int MAX_RECORDS = 10;
+final String GROUP_PREFIX = "Group_";
+logWithTimestamp("=== " + TEMPLATE_NAME + " (compact) === init");
+try {
+    String dataSource = resolveDataSource("results.json", "results");
+    logWithTimestamp("Источник: " + dataSource);
+    String jsonString = loadData(dataSource);
+    if (jsonString == null || jsonString.trim().isEmpty()) { logWithTimestamp("⚠️ Пустой источник"); return; }
+    JSONObject root = new JSONObject(jsonString);
+    if (!root.has("rows")) { logWithTimestamp("⚠️ В JSON нет rows"); return; }
+    JSONArray rows = root.getJSONArray("rows");
+    int endIndex = Math.min(START_INDEX + MAX_RECORDS, rows.length());
+    String[] numberVals = new String[MAX_RECORDS];
+    String[] nameVals   = new String[MAX_RECORDS];
+    String[] timeVals   = new String[MAX_RECORDS];
+    boolean[] visible   = new boolean[MAX_RECORDS];
+    for (int i=0;i<MAX_RECORDS;i++){ numberVals[i]=""; nameVals[i]=""; timeVals[i]=""; visible[i]=false; }
+    for (int i = START_INDEX; i < START_INDEX + MAX_RECORDS; i++) {
+        int pos = i - START_INDEX;
+        if (i < endIndex) {
+            JSONObject r = rows.getJSONObject(i);
+            String rank = r.optString("rank","").trim();
+            String firstname = r.optString("firstname","").trim();
+            String lastname  = r.optString("lastname","").trim().toUpperCase();
+            String region    = r.optString("Region","").trim();
+            String status = "";
+            try {
+                if (r.has("DNS")) {
+                    Object v = r.get("DNS");
+                    if ((v instanceof Boolean && ((Boolean)v).booleanValue()) || "1".equals(String.valueOf(v)) || "true".equalsIgnoreCase(String.valueOf(v))) status = "DNS";
+                }
+                if (status.isEmpty() && r.has("DNF")) {
+                    Object v = r.get("DNF");
+                    if ((v instanceof Boolean && ((Boolean)v).booleanValue()) || "1".equals(String.valueOf(v)) || "true".equalsIgnoreCase(String.valueOf(v))) status = "DNF";
+                }
+            } catch (Throwable t) {}
+            boolean isLeader = "1".equals(rank);
+            String timeValue = "";
+            if (!status.isEmpty()) timeValue = status;
+            else timeValue = isLeader ? r.optString("time","") : r.optString("gap","");
+            String formattedTime = "";
+            if (!status.isEmpty()) formattedTime = status;
+            else {
+                if (isLeader) {
+                    long ms = parseDurationMillis(timeValue);
+                    formattedTime = (ms >= 0) ? formatDurationForDisplay(ms, false) : timeValue;
+                } else {
+                    formattedTime = (timeValue == null || timeValue.isEmpty()) ? "" : formatGapWithPlus(timeValue);
+                    if (formattedTime == null) formattedTime = "";
+                }
+            }
+            String fullName = (firstname + " " + lastname).trim();
+            if (!region.isEmpty()) fullName += " (" + region + ")";
+            numberVals[pos] = rank;
+            nameVals[pos]   = fullName;
+            timeVals[pos]   = formattedTime;
+            visible[pos]    = (rank != null && !rank.isEmpty());
+        }
+    }
+    for (int j=0;j<MAX_RECORDS;j++){
+        int tp = j+1;
+        try {
+            LBControl.setTemplateObjectValue(TEMPLATE_NAME, "NUMBER_" + tp, numberVals[j]);
+            LBControl.setTemplateObjectValue(TEMPLATE_NAME, "NAME_"   + tp, nameVals[j]);
+            LBControl.setTemplateObjectValue(TEMPLATE_NAME, "TIME_"   + tp, timeVals[j]);
+        } catch (Throwable t) { logWithTimestamp("⚠️ Write error pos " + tp + ": " + t.getMessage()); }
+    }
+    for (int j=0;j<MAX_RECORDS;j++) {
+        try { LBControl.setTemplateObjectVisible(TEMPLATE_NAME, GROUP_PREFIX + (j+1), visible[j]); } catch (Throwable t) {}
+    }
+    logWithTimestamp("✅ " + TEMPLATE_NAME + " applied (compact)");
+} catch (Throwable ex) {
+    logWithTimestamp("❌ " + TEMPLATE_NAME + " error: " + ex.getMessage());
+    try { ex.printStackTrace(); } catch (Throwable ignore) {}
+}
