@@ -1,0 +1,95 @@
+// ============================================
+// STARTLIST template (compact) — измените TEMPLATE_OBJECT и START_INDEX в шапке
+// Версия: 3.0 с кэшированием startlist
+// ============================================
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.time.LocalTime;
+import java.util.Locale;
+
+source("C:/ClassX_Applications_v8/shared/script/BIATHLON/BiathlonUtils.bsh");
+
+final String TEMPLATE_OBJECT = "91-100"; // e.g. "1-10", "11-20", "21-30"
+final int START_INDEX = 90;             // e.g. 0, 10, 20 ...
+final int MAX_RECORDS = 10;
+
+String formatStartTimeForList(String t) {
+  if (t == null) return "";
+  String s = t.trim(); 
+  if (s.isEmpty()) return "";
+  try {
+    LocalTime lt = parseLocalTime(s);
+    if (lt != null) {
+      int hh = lt.getHour(), mm = lt.getMinute(), ss = lt.getSecond(), nanos = lt.getNano();
+      if (nanos == 0) return String.format(Locale.US, "%02d:%02d:%02d", hh, mm, ss);
+      double secWithFrac = ss + (nanos / 1000000000.0);
+      return String.format(Locale.US, "%02d:%02d:%02.1f", hh, mm, secWithFrac);
+    }
+  } catch (Throwable e) {}
+  if (s.endsWith(".0")) return s.substring(0, s.length()-2);
+  return s;
+}
+
+try {
+  loadAppConfig("C:/BIATHLON/2026/SPRINT/config.json");
+  String dataSource = resolveDataSource("startlist.json", "startlist");
+  
+  // === ИСПОЛЬЗОВАНИЕ КЭШИРОВАННОГО STARTLIST ===
+  JSONArray rows = getCachedStartlist(dataSource);
+  
+  int endIndex = Math.min(START_INDEX + MAX_RECORDS, rows.length());
+
+  String[] bibs = new String[MAX_RECORDS];
+  String[] names = new String[MAX_RECORDS];
+  String[] times = new String[MAX_RECORDS];
+  boolean[] visible = new boolean[MAX_RECORDS];
+  for (int i=0; i<MAX_RECORDS; i++) { 
+    bibs[i]=""; 
+    names[i]=""; 
+    times[i]=""; 
+    visible[i]=false; 
+  }
+
+  for (int i = START_INDEX; i < START_INDEX + MAX_RECORDS; i++) {
+    int pos = i - START_INDEX;
+    if (i < endIndex) {
+      JSONObject row = rows.getJSONObject(i);
+      String bib = row.optString("bib", "").trim();
+      if (!isValidBib(bib)) continue;
+      
+      String firstname = row.optString("firstname", "").trim();
+      String lastname = row.optString("lastname", "").trim().toUpperCase();
+      String region = row.optString("Region", "").trim();
+      String birthYear = row.optString("year", "").trim();
+      String rawStart = row.optString("StartTime", "").trim();
+      
+      String processedTime = (rawStart.length() > 0) ? formatStartTimeForList(rawStart) : getProcessedTime(row);
+      
+      String full = (firstname + " " + lastname).trim();
+      if (region.length() > 0) full += " (" + region + ")";
+      if (birthYear.length() > 0) full += " " + birthYear;
+      
+      bibs[pos] = bib; 
+      names[pos] = full; 
+      times[pos] = processedTime; 
+      visible[pos] = true;
+    }
+  }
+
+  // Батчевая запись значений
+  for (int j=0; j<MAX_RECORDS; j++) {
+    int p = j + 1;
+    LBControl.setTemplateObjectValue(TEMPLATE_OBJECT, "NUMBER_" + p, bibs[j]);
+    LBControl.setTemplateObjectValue(TEMPLATE_OBJECT, "NAME_" + p, names[j]);
+    LBControl.setTemplateObjectValue(TEMPLATE_OBJECT, "TIME_" + p, times[j]);
+  }
+  
+  // Батчевая установка видимости
+  for (int j=0; j<MAX_RECORDS; j++) {
+    LBControl.setTemplateObjectVisible(TEMPLATE_OBJECT, "Group_" + (j+1), visible[j]);
+  }
+
+} catch (Throwable e) { 
+  print("STARTLIST template error: " + e.getMessage()); 
+}
