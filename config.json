@@ -1,0 +1,9 @@
+{
+    "dataPath": "x:/BIATHLON_2026/SPRINT/",
+    "httpUrl": "http://26.211.56.82:5050/",
+    "shootingUrl": "http://80.92.226.181:8181/",
+    "shootingFile": "x1.xml",
+    "shootingLocalFile": "data_SHOOTING.xml",
+    "imgBlack": "C:/ClassX_Applications_v8/shared/BIATHLON/BLACK.png",
+    "imgWhite": "C:/ClassX_Applications_v8/shared/BIATHLON/WHITE.png"
+}
