@@ -1,0 +1,174 @@
+// ============================================
+// PLAYER+TIME - Спортсмен с таймером (SPRINT)
+// Версия: 3.0 с кэшированием startlist
+// ============================================
+
+source("C:/ClassX_Applications_v8/shared/script/BIATHLON/BiathlonUtils.bsh");
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.time.LocalTime;
+import java.time.temporal.ChronoUnit;
+
+// === ИНИЦИАЛИЗАЦИЯ LBScript ===
+java.util.HashMap myLBScript = null;
+try { 
+    myLBScript = (java.util.HashMap) LBScript; 
+} catch(Exception ex) { 
+    myLBScript = new java.util.HashMap(); 
+}
+if (myLBScript.get("interrupted") == null) {
+    myLBScript.put("interrupted", Boolean.FALSE);
+}
+LBScript = myLBScript;
+
+print("=== PLAYER+TIME === Инициализация");
+
+final String CONFIG_PATH = "C:/BIATHLON/2026/SPRINT/config.json";
+final String TEMPLATE = "PLAYER+TIME";
+final String TIMER_CONTENT = "timer_PLAYER_TIME";
+
+try {
+    // Загрузка конфигурации
+    try { 
+        loadAppConfig(CONFIG_PATH); 
+    } catch (Exception e) {
+        print("❌ Не удалось загрузить config.json: " + e.getMessage());
+        return;
+    }
+
+    String startlistSource = resolveDataSource("startlist.json", "startlist");
+
+    // Очистка полей и остановка таймера
+    try { 
+        LBControl.setTemplateObjectValue(TEMPLATE, "NUMBER", ""); 
+        LBControl.setTemplateObjectValue(TEMPLATE, "NAME", ""); 
+        LBControl.setTemplateObjectValue(TEMPLATE, "ERROR", ""); 
+    } catch (Exception e) {}
+    
+    try { 
+        LBControl.stopContent(TIMER_CONTENT); 
+    } catch (Exception e) {}
+
+    global.PLAYER = "";
+
+    // Получаем bib
+    it.classx.remoteprotocol.RemoteCommandResult res = LBControl.getTemplateObjectValue(TEMPLATE, "player_num_field");
+    String playerBib = (res != null) ? it.classx.util.Parser.tokenize(res.getResult()) : null;
+    
+    if (playerBib == null || playerBib.trim().isEmpty()) {
+        try { 
+            LBControl.setTemplateObjectValue(TEMPLATE, "ERROR", "Номер не распознан"); 
+        } catch (Exception ignore) {}
+        print("⚠️ Номер спортсмена не указан");
+        return;
+    }
+    
+    playerBib = playerBib.trim();
+    print("Ищем спортсмена #" + playerBib);
+    global.PLAYER = playerBib;
+
+    // === ПОИСК СПОРТСМЕНА В КЭШИРОВАННОМ STARTLIST ===
+    JSONObject athlete = null;
+    try {
+        athlete = findAthleteInStartlist(playerBib, startlistSource);
+    } catch (Exception e) {
+        try { 
+            LBControl.setTemplateObjectValue(TEMPLATE, "ERROR", "Ошибка загрузки startlist"); 
+        } catch (Exception ignore) {}
+        print("❌ Ошибка при поиске в startlist: " + e.getMessage());
+        global.PLAYER = "";
+        return;
+    }
+
+    if (athlete == null) {
+        try { 
+            LBControl.setTemplateObjectValue(TEMPLATE, "ERROR", "Спортсмен " + playerBib + " не найден"); 
+        } catch (Exception ignore) {}
+        print("⚠️ Спортсмен #" + playerBib + " не найден");
+        global.PLAYER = "";
+        return;
+    }
+
+    // Заполняем поля
+    String firstname = athlete.optString("firstname", "").trim();
+    String lastname = athlete.optString("lastname", "").trim().toUpperCase();
+    String region = athlete.optString("Region", "").trim();
+    String numberWithDot = playerBib + ".";
+    String name = (firstname + " " + lastname).trim();
+    if (!region.isEmpty()) {
+        name += " (" + region + ")";
+    }
+
+    try { 
+        LBControl.setTemplateObjectValue(TEMPLATE, "NUMBER", numberWithDot); 
+        LBControl.setTemplateObjectValue(TEMPLATE, "NAME", name); 
+    } catch (Exception ignore) {}
+    
+    print("✅ Найден: " + numberWithDot + " " + name);
+
+    // Парсинг StartTime
+    String startTimeStr = athlete.optString("StartTime", "").trim();
+    if (startTimeStr.isEmpty()) {
+        try { 
+            LBControl.setTemplateObjectValue(TEMPLATE, "ERROR", "Время старта отсутствует"); 
+        } catch (Exception ignore) {}
+        print("⚠️ Время старта отсутствует у #" + playerBib);
+        global.PLAYER = "";
+        return;
+    }
+
+    LocalTime startLocal = parseLocalTime(startTimeStr);
+    if (startLocal == null) {
+        try { 
+            LBControl.setTemplateObjectValue(TEMPLATE, "ERROR", "Неверный формат StartTime"); 
+        } catch (Exception ignore) {}
+        print("⚠️ Невозможно распарсить StartTime: '" + startTimeStr + "'");
+        global.PLAYER = "";
+        return;
+    }
+    print("StartTime local = " + startLocal.toString());
+
+    // Вычисление elapsed
+    LocalTime now = LocalTime.now();
+    long elapsedMillis = ChronoUnit.MILLIS.between(startLocal, now);
+    
+    if (elapsedMillis < 0) {
+        try { 
+            LBControl.stopContent(TIMER_CONTENT); 
+        } catch (Exception ignore) {}
+        try { 
+            LBControl.setTemplateObjectValue(TEMPLATE, "ERROR", "Старт ещё не был"); 
+        } catch (Exception ignore) {}
+        print("⏸️ Старт ещё не был: elapsed=" + elapsedMillis + "ms");
+        return;
+    }
+
+    // Запуск таймера
+    try {
+        LBControl.sendContentCommand(TIMER_CONTENT, "setStartTime STARTTIME=" + elapsedMillis + "m");
+        LBControl.sendContentCommand(TIMER_CONTENT, "setEndTime ENDTIME=360000");
+        LBControl.sendContentCommand(TIMER_CONTENT, "startTimer");
+        LBControl.sendContentCommand(TIMER_CONTENT, "SetTimerDirection UP");
+        LBControl.playContent(TIMER_CONTENT);
+        try { 
+            LBControl.setTemplateObjectValue(TEMPLATE, "ERROR", ""); 
+        } catch (Exception ignore) {}
+        print("▶️ Таймер запущен: elapsed=" + elapsedMillis + " ms (now=" + now.toString() + ")");
+    } catch (Exception e) {
+        try { 
+            LBControl.setTemplateObjectValue(TEMPLATE, "ERROR", "Ошибка таймера"); 
+        } catch (Exception ignore) {}
+        print("❌ Ошибка при запуске таймера: " + e.getMessage());
+    }
+
+} catch (Exception e) {
+    try { 
+        LBControl.setTemplateObjectValue(TEMPLATE, "ERROR", "Системная ошибка"); 
+    } catch (Exception ignore) {}
+    print("❌ Критическая ошибка: " + e.getMessage());
+    e.printStackTrace();
+    global.PLAYER = "";
+}
+
+print("=== PLAYER+TIME === Завершено");
