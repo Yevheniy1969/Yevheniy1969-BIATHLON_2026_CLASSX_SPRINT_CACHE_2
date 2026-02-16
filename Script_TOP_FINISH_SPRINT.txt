@@ -1,0 +1,290 @@
+// ============================================
+// Script_TOP_FINISH_SPRINT - TOP на финише (SPRINT)
+// Батчевая запись значений для уменьшения мерцания
+// ============================================
+
+/*
+  Использует BiathlonUtils.bsh:
+   - loadConfigFile / loadData
+   - parseDurationMillis(str)
+   - formatDurationForDisplay(ms, showPlus)
+   - formatGapWithPlus(str)
+   - normalizeBib(obj)
+   - logWithTimestamp(msg)
+*/
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStreamReader;
+import java.io.BufferedReader;
+
+source("C:/ClassX_Applications_v8/shared/script/BIATHLON/BiathlonUtils.bsh");
+
+// === ИНИЦИАЛИЗАЦИЯ LBScript ===
+java.util.HashMap myLBScript = null;
+try { myLBScript = (java.util.HashMap) LBScript; } catch(Exception ex) { myLBScript = new java.util.HashMap(); }
+if (myLBScript.get("interrupted") == null) myLBScript.put("interrupted", Boolean.FALSE);
+LBScript = myLBScript;
+
+logWithTimestamp("=== TOP_FINISH_SPRINT === Инициализация");
+
+// === ЖЁСТКАЯ ЗАГРУЗКА CONFIG ===
+final String CONFIG_PATH = "C:/BIATHLON/2026/SPRINT/config.json";
+String loadConfigFile(String path) throws Exception {
+    File f = new File(path);
+    if (!f.exists()) throw new Exception("Конфиг не найден: " + path);
+    BufferedReader r = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
+    StringBuilder s = new StringBuilder();
+    String l;
+    while ((l = r.readLine()) != null) { s.append(l); }
+    r.close();
+    return s.toString();
+}
+
+String dataSource = null;
+try {
+    JSONObject cfg = new JSONObject(loadConfigFile(CONFIG_PATH));
+    String basePath = cfg.getString("dataPath");
+    String baseUrl  = cfg.getString("httpUrl");
+    if (!basePath.endsWith("/") && !basePath.endsWith("\\")) basePath = basePath + "/";
+    if (!baseUrl.endsWith("/")) baseUrl = baseUrl + "/";
+    File httpFlag = new File(basePath + "USE_HTTP.flag");
+    dataSource = httpFlag.exists() ? (baseUrl + "results") : (basePath + "results.json");
+} catch (Exception e) {
+    logWithTimestamp("❌ Не удалось прочитать config.json: " + e.getMessage());
+    throw e;
+}
+
+logWithTimestamp("Источник results: " + dataSource);
+
+// === ПАРАМЕТРЫ ===
+final String TEMPLATE_NAME = "TOP_FINISH_SPRINT";
+final String PLAYER_TEMPLATE = "expulsion";
+final int UPDATE_INTERVAL_MS = 1000;
+
+// Очистка шаблона (батч)
+void clearTemplateFieldsLocal() {
+    try {
+        LBControl.setTemplateObjectValue(TEMPLATE_NAME, "POSITION_1", "");
+        LBControl.setTemplateObjectValue(TEMPLATE_NAME, "NAME_1", "");
+        LBControl.setTemplateObjectValue(TEMPLATE_NAME, "TIME_1", "");
+        LBControl.setTemplateObjectValue(TEMPLATE_NAME, "POSITION_2", "");
+        LBControl.setTemplateObjectValue(TEMPLATE_NAME, "NAME_2", "");
+        LBControl.setTemplateObjectValue(TEMPLATE_NAME, "TIME_2", "");
+        LBControl.setTemplateObjectValue(TEMPLATE_NAME, "POSITION_3", "");
+        LBControl.setTemplateObjectValue(TEMPLATE_NAME, "NAME_3", "");
+        LBControl.setTemplateObjectValue(TEMPLATE_NAME, "TIME_3", "");
+        LBControl.setTemplateObjectVisible(TEMPLATE_NAME, "Group_1", false);
+        LBControl.setTemplateObjectVisible(TEMPLATE_NAME, "Group_2", false);
+        LBControl.setTemplateObjectVisible(TEMPLATE_NAME, "Group_3", false);
+    } catch (Exception e) {}
+    logWithTimestamp("Шаблон очищен (TOP_FINISH)");
+}
+
+clearTemplateFieldsLocal();
+logWithTimestamp("🔄 Мониторинг финишных данных (TOP) запущен");
+
+while (!((Boolean)LBScript.get("interrupted")).booleanValue()) {
+    try {
+        String jsonString = loadData(dataSource);
+        if (jsonString == null || jsonString.trim().isEmpty()) {
+            clearTemplateFieldsLocal();
+            Thread.sleep(UPDATE_INTERVAL_MS);
+            continue;
+        }
+
+        JSONObject jsonObject;
+        try { jsonObject = new JSONObject(jsonString); } catch (Exception je) {
+            logWithTimestamp("⚠️ Ошибка разбора results JSON: " + je.getMessage());
+            clearTemplateFieldsLocal();
+            Thread.sleep(UPDATE_INTERVAL_MS);
+            continue;
+        }
+
+        if (!jsonObject.has("rows")) {
+            logWithTimestamp("⚠️ В results нет массива 'rows'");
+            clearTemplateFieldsLocal();
+            Thread.sleep(UPDATE_INTERVAL_MS);
+            continue;
+        }
+
+        JSONArray rows = jsonObject.getJSONArray("rows");
+        if (rows.length() == 0) {
+            clearTemplateFieldsLocal();
+            Thread.sleep(UPDATE_INTERVAL_MS);
+            continue;
+        }
+
+        // Батч-массивы (уменьшаем мерцание)
+        String[] posVals = new String[3];
+        String[] nameVals = new String[3];
+        String[] timeVals = new String[3];
+        boolean[] visible = new boolean[3];
+        for (int k=0;k<3;k++) { posVals[k]=""; nameVals[k]=""; timeVals[k]=""; visible[k]=false; }
+
+        // Получаем playerNum из шаблона игрока
+        RemoteCommandResult rr = LBControl.getTemplateObjectValue(PLAYER_TEMPLATE, "player_num_field");
+        String playerNum = (rr != null) ? it.classx.util.Parser.tokenize(rr.getResult()) : "";
+        if (playerNum == null) playerNum = "";
+        playerNum = playerNum.trim();
+
+        int leaderIndex = -1;
+        int playerIndex = -1;
+        long playerGapMillis = 0;
+        try {
+            Object g = global.GAP_FINISH;
+            if (g != null) playerGapMillis = ((Number) g).longValue() * 1000L;
+        } catch (Exception e) { playerGapMillis = 0; }
+
+        // Найдём лидера и игрока
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.getJSONObject(i);
+            try {
+                if ("1".equals(row.optString("rank",""))) leaderIndex = i;
+                if (normalizeBib(row.opt("bib")).equals(playerNum)) playerIndex = i;
+            } catch (Exception ex) {}
+        }
+
+        // Попытка обновить GAP_FINISH по времени, если есть оба
+        if (playerIndex != -1 && leaderIndex != -1) {
+            String athleteTimeStr = rows.getJSONObject(playerIndex).optString("time", "");
+            String leaderTimeStr = rows.getJSONObject(leaderIndex).optString("time", "");
+            long athleteMillis = parseDurationMillis(athleteTimeStr);
+            long leaderMillis = parseDurationMillis(leaderTimeStr);
+            if (athleteMillis != -1 && leaderMillis != -1) {
+                long gapToLeaderMillis = athleteMillis - leaderMillis;
+                try { global.GAP_FINISH = gapToLeaderMillis / 1000; } catch (Exception ignore) {}
+                playerGapMillis = gapToLeaderMillis;
+            }
+        }
+
+        // Лидер
+        if (leaderIndex != -1) {
+            JSONObject leaderData = rows.getJSONObject(leaderIndex);
+            String leaderName = leaderData.optString("firstname","").trim() + " " + leaderData.optString("lastname","").trim().toUpperCase();
+            long leaderMillis = parseDurationMillis(leaderData.optString("time",""));
+            String leaderTime = (leaderMillis >= 0) ? formatDurationForDisplay(leaderMillis, false) : leaderData.optString("time","");
+            posVals[0] = "1"; nameVals[0] = leaderName; timeVals[0] = leaderTime; visible[0] = true;
+        }
+
+        // Логика выбора 2 и 3 — как в других TOP-скриптах (заполняем батч-массивы)
+        if (playerGapMillis < 0) {
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject row = rows.getJSONObject(i);
+                String rank = row.optString("rank", "");
+                if ("2".equals(rank)) {
+                    posVals[1] = "2";
+                    nameVals[1] = (row.optString("firstname","").trim() + " " + row.optString("lastname","").trim()).toUpperCase();
+                    timeVals[1] = formatGapWithPlus(row.optString("gap",""));
+                    visible[1] = true;
+                } else if ("3".equals(rank)) {
+                    posVals[2] = "3";
+                    nameVals[2] = (row.optString("firstname","").trim() + " " + row.optString("lastname","").trim()).toUpperCase();
+                    timeVals[2] = formatGapWithPlus(row.optString("gap",""));
+                    visible[2] = true;
+                }
+            }
+        } else {
+            long lastGap = -1, preLastGap = -1;
+            int lastRank = -1, preLastRank = -1;
+            JSONObject lastAthlete = null, preLastAthlete = null;
+            for (int i = 0; i < rows.length(); i++) {
+                if (i == leaderIndex) continue;
+                JSONObject row = rows.getJSONObject(i);
+                String gapStr = row.optString("gap", "");
+                if (!gapStr.isEmpty()) {
+                    long gap = parseDurationMillis(gapStr);
+                    if (gap > lastGap) {
+                        preLastGap = lastGap; preLastRank = lastRank; preLastAthlete = lastAthlete;
+                        lastGap = gap; try { lastRank = Integer.parseInt(row.optString("rank","0")); } catch(Exception ex){ lastRank = 0; }
+                        lastAthlete = row;
+                    } else if (gap > preLastGap) {
+                        preLastGap = gap; try { preLastRank = Integer.parseInt(row.optString("rank","0")); } catch(Exception ex){ preLastRank = 0; }
+                        preLastAthlete = row;
+                    }
+                }
+            }
+
+            if (preLastGap != -1 && playerGapMillis >= preLastGap) {
+                if (preLastAthlete != null) {
+                    posVals[1] = String.valueOf(preLastRank);
+                    nameVals[1] = (preLastAthlete.optString("firstname","").trim() + " " + preLastAthlete.optString("lastname","").trim()).toUpperCase();
+                    timeVals[1] = formatGapWithPlus(preLastAthlete.optString("gap",""));
+                    visible[1] = true;
+                }
+                if (lastAthlete != null) {
+                    posVals[2] = String.valueOf(lastRank);
+                    nameVals[2] = (lastAthlete.optString("firstname","").trim() + " " + lastAthlete.optString("lastname","").trim()).toUpperCase();
+                    timeVals[2] = formatGapWithPlus(lastAthlete.optString("gap",""));
+                    visible[2] = true;
+                }
+            } else {
+                java.util.List candidates = new java.util.ArrayList();
+                for (int i = 0; i < rows.length(); i++) {
+                    if (i == leaderIndex) continue;
+                    JSONObject athlete = rows.getJSONObject(i);
+                    String gapStr = athlete.optString("gap", "");
+                    if (!gapStr.isEmpty()) {
+                        long gap = parseDurationMillis(gapStr);
+                        if (gap > playerGapMillis) candidates.add(athlete);
+                    }
+                }
+
+                candidates.sort(new java.util.Comparator() {
+                    public int compare(Object a, Object b) {
+                        long gapA = parseDurationMillis(((JSONObject)a).optString("gap",""));
+                        long gapB = parseDurationMillis(((JSONObject)b).optString("gap",""));
+                        if (gapA == -1) gapA = Long.MAX_VALUE;
+                        if (gapB == -1) gapB = Long.MAX_VALUE;
+                        return Long.compare(gapA, gapB);
+                    }
+                });
+
+                for (int i = 0; i < Math.min(2, candidates.size()); i++) {
+                    JSONObject athlete = (JSONObject)candidates.get(i);
+                    String position = athlete.optString("rank", "");
+                    String name = (athlete.optString("firstname","").trim() + " " + athlete.optString("lastname","").trim()).toUpperCase();
+                    String gap = formatGapWithPlus(athlete.optString("gap",""));
+                    if (i == 0) { posVals[1] = position; nameVals[1] = name; timeVals[1] = gap; visible[1] = true; }
+                    else       { posVals[2] = position; nameVals[2] = name; timeVals[2] = gap; visible[2] = true; }
+                }
+            }
+        }
+
+        // Батч-запись значений (минимизируем количество операций LBControl)
+        for (int k = 0; k < 3; k++) {
+            try {
+                LBControl.setTemplateObjectValue(TEMPLATE_NAME, "POSITION_" + (k+1), posVals[k] == null ? "" : posVals[k]);
+                LBControl.setTemplateObjectValue(TEMPLATE_NAME, "NAME_" + (k+1), nameVals[k] == null ? "" : nameVals[k]);
+                LBControl.setTemplateObjectValue(TEMPLATE_NAME, "TIME_" + (k+1), timeVals[k] == null ? "" : timeVals[k]);
+            } catch (Exception e) {
+                logWithTimestamp("Ошибка установки значений для позиции " + (k+1) + ": " + e.getMessage());
+            }
+        }
+
+        // Батч-запись видимости групп
+        for (int k = 0; k < 3; k++) {
+            try {
+                LBControl.setTemplateObjectVisible(TEMPLATE_NAME, "Group_" + (k+1), visible[k]);
+            } catch (Exception e) {
+                logWithTimestamp("Ошибка установки видимости для Group_" + (k+1) + ": " + e.getMessage());
+            }
+        }
+
+        Thread.sleep(UPDATE_INTERVAL_MS);
+
+    } catch (InterruptedException ie) {
+        logWithTimestamp("Скрипт прерван");
+        break;
+    } catch (Exception e) {
+        logWithTimestamp("⚠️ Ошибка в TOP_FINISH: " + e.getMessage());
+        try { Thread.sleep(2000); } catch (InterruptedException ie) { break; }
+    }
+}
+
+clearTemplateFieldsLocal();
+logWithTimestamp("🏁 Script_TOP_FINISH_SPRINT завершён | " + new SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new Date()));
