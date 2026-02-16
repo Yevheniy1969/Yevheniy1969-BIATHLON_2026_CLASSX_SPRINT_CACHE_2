@@ -1,0 +1,231 @@
+// ============================================
+// Script_2_begin - Начало отслеживания на 2-м этапе (PURSUIT, после 2-й стрельбы)
+// Версия: 3.0 с кэшированием startlist
+// ============================================
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.time.LocalTime;
+import java.time.temporal.ChronoUnit;
+
+// === ЗАГРУЗКА ОБЩИХ УТИЛИТ ===
+source("C:/ClassX_Applications_v8/shared/script/BIATHLON/BiathlonUtils.bsh");
+
+// === ИНИЦИАЛИЗАЦИЯ LBScript ===
+java.util.HashMap myLBScript = null;
+try { 
+    myLBScript = (java.util.HashMap) LBScript; 
+} catch(Exception ex) { 
+    myLBScript = new java.util.HashMap(); 
+}
+if (myLBScript.get("interrupted") == null) {
+    myLBScript.put("interrupted", Boolean.FALSE);
+}
+LBScript = myLBScript;
+
+print("=== Script_2_begin (2-й этап) === Инициализация");
+
+// === ЗАГРУЗКА CONFIG ===
+final String CONFIG_PATH = "C:/BIATHLON/2026/SPRINT/config.json";
+try { 
+    loadAppConfig(CONFIG_PATH); 
+} catch (Throwable e) { 
+    print("⚠️ loadAppConfig: " + e.getMessage()); 
+    return;
+}
+
+String startlistSource = resolveDataSource("startlist.json", "startlist");
+String shooting2Source = resolveDataSource("shooting2.json", "results/shooting2");
+
+print("Режим: " + (isHttpMode() ? "http" : "local"));
+
+// === ОСНОВНОЙ КОД ===
+try {
+    LBControl.setTemplateObjectVisible("player_personal_stat", "Group_TIME", false);
+    global.GAP_FR_2 = 0;
+
+    // Получение номера спортсмена из шаблона
+    it.classx.remoteprotocol.RemoteCommandResult res1 = LBControl.getTemplateObjectValue("player_personal_stat", "player_num_field");
+    String playerNum = (res1 != null) ? it.classx.util.Parser.tokenize(res1.getResult()) : null;
+    if (playerNum == null || playerNum.trim().isEmpty()) {
+        print("⚠️ Номер спортсмена не найден в поле шаблона");
+        return;
+    }
+    playerNum = playerNum.trim();
+
+    // === ПОИСК СПОРТСМЕНА В КЭШИРОВАННОМ STARTLIST ===
+    JSONObject foundPlayer = findAthleteInStartlist(playerNum, startlistSource);
+    
+    if (foundPlayer == null) {
+        print("⚠️ Спортсмен #" + playerNum + " не найден в startlist");
+        return;
+    }
+    
+    String firstName = foundPlayer.optString("firstname", "").trim();
+    String lastName = foundPlayer.optString("lastname", "").trim().toUpperCase();
+    
+    LBControl.setTemplateObjectValue("player_personal_stat", "NAME", firstName + " " + lastName);
+    LBControl.setTemplateObjectValue("player_personal_stat", "NUMBER", playerNum + ".");
+    print("✅ Найден: " + firstName + " " + lastName);
+
+    // === ЧТЕНИЕ SHOOTING2 ===
+    String shootingJson = loadData(shooting2Source);
+    
+    if (shootingJson == null || shootingJson.trim().isEmpty()) {
+        // Shooting2 пустой — запускаем таймер ожидания старта
+        print("⚠️ Shooting2 пустой — запускаем таймер ожидания старта");
+        LBControl.setTemplateObjectVisible("player_personal_stat", "Group_TIME", false);
+        LBControl.playContent("Script_2_LOOP");
+        LBControl.playContent("Script_TOP_2_ETAP_SPRINT");
+
+        String startTimeStr = foundPlayer.optString("StartTime", "");
+        LocalTime startLocal = parseLocalTime(startTimeStr);
+        if (startLocal == null) {
+            print("⚠️ Не найден/не парсится StartTime: '" + startTimeStr + "'");
+            return;
+        }
+        print("StartTime local = " + startLocal.toString());
+
+        while (!((Boolean)LBScript.get("interrupted")).booleanValue()) {
+            LocalTime now = LocalTime.now();
+            long elapsed = ChronoUnit.MILLIS.between(startLocal, now);
+            if (elapsed < 0) elapsed = 0;
+            global.GAP_FR_2 = elapsed / 1000;
+            
+            LBControl.sendContentCommand("timer_PURSUIT_minus_2", "setStartTime STARTTIME=" + elapsed + "m");
+            LBControl.sendContentCommand("timer_PURSUIT_minus_2", "setEndTime ENDTIME=360000");
+            LBControl.sendContentCommand("timer_PURSUIT_minus_2", "startTimer");
+            LBControl.sendContentCommand("timer_PURSUIT_minus_2", "SetTimerDirection UP");
+            LBControl.playContent("timer_PURSUIT_minus_2");
+            LBControl.stopContent("MediaText_PLUS_2");
+            Thread.sleep(1000);
+        }
+        return;
+    }
+
+    // Парсинг shooting2
+    JSONObject shootingJsonObject = new JSONObject(shootingJson);
+    if (!shootingJsonObject.has("rows")) {
+        print("⚠️ В shooting2 отсутствует массив 'rows'");
+        return;
+    }
+    JSONArray shootingRows = shootingJsonObject.getJSONArray("rows");
+
+    // Поиск спортсмена в shooting2
+    JSONObject foundShootingData = null;
+    for (int i = 0; i < shootingRows.length(); i++) {
+        JSONObject row = shootingRows.getJSONObject(i);
+        try {
+            if (normalizeBib(row.opt("bib")).equals(playerNum)) {
+                foundShootingData = row;
+                break;
+            }
+        } catch (Exception ex) {}
+    }
+
+    if (foundShootingData != null) {
+        // === СПОРТСМЕН НАЙДЕН В SHOOTING2 — ПОКАЗЫВАЕМ РЕЗУЛЬТАТЫ ===
+        String rank = foundShootingData.optString("rank", "");
+        String gap = foundShootingData.optString("gap", "");
+        String time = foundShootingData.optString("time", "");
+
+        boolean isDNF = foundShootingData.has("DNF") && foundShootingData.optBoolean("DNF", false);
+        if (isDNF) {
+            print("⚠️ Спортсмен #" + playerNum + " DNF");
+            LBControl.setTemplateObjectValue("player_personal_stat", "TIME", "DNF");
+            LBControl.setTemplateObjectValue("player_personal_stat", "GAP", "");
+            return;
+        }
+
+        // Расчёт отставания для global.GAP_FR_2
+        if (!"1".equals(rank)) {
+            long leaderMillis = parseDurationMillis(shootingRows.getJSONObject(0).optString("time", ""));
+            long athleteMillis = parseDurationMillis(time);
+            if (leaderMillis != -1 && athleteMillis != -1) {
+                long gapToLeaderMillis = athleteMillis - leaderMillis;
+                global.GAP_FR_2 = gapToLeaderMillis / 1000;
+            }
+        } else {
+            global.GAP_FR_2 = 0;
+        }
+
+        String formattedGap = (gap != null && !gap.isEmpty()) ? formatDurationForDisplay(parseDurationMillis(gap), true) : "";
+        String formattedTime = formatDurationForDisplay(parseDurationMillis(time), false);
+
+        LBControl.setTemplateObjectVisible("player_personal_stat", "Group_TIME", true);
+        if ("1".equals(rank)) {
+            LBControl.setTemplateObjectValue("player_personal_stat", "GAP", "");
+            LBControl.setTemplateObjectValue("player_personal_stat", "TIME", formattedTime);
+        } else {
+            LBControl.setTemplateObjectValue("player_personal_stat", "TIME", "");
+            LBControl.setTemplateObjectValue("player_personal_stat", "GAP", formattedGap);
+        }
+        LBControl.setTemplateObjectValue("player_personal_stat", "Number_PLACE", rank);
+        LBControl.playContent("Script_TOP_2_ETAP_SPRINT");
+
+    } else {
+        // === СПОРТСМЕН НЕ В SHOOTING2 — РАСЧЁТ ОТСТАВАНИЯ ОТ ЛИДЕРА ===
+        LBControl.setTemplateObjectVisible("player_personal_stat", "Group_TIME", false);
+
+        String startTimeStr = foundPlayer.optString("StartTime", "");
+        LocalTime startLocal = parseLocalTime(startTimeStr);
+        if (startLocal == null) {
+            print("⚠️ Не найден/не парсится StartTime у спортсмена");
+            LBControl.playContent("Script_2_LOOP");
+            return;
+        }
+
+        String leaderTimeStr = shootingRows.getJSONObject(0).optString("time", "");
+        long leaderMillis = parseDurationMillis(leaderTimeStr);
+        if (leaderMillis == -1) {
+            print("⚠️ Не найден/не парсится leaderTime: '" + leaderTimeStr + "'");
+            LBControl.playContent("Script_2_LOOP");
+            return;
+        }
+
+        print("Запуск расчёта отставания (start=" + startLocal.toString() + ", leaderMillis=" + leaderMillis + " ms)");
+        LBControl.playContent("Script_2_LOOP");
+
+        boolean wasNegativeGap = false;
+        while (!((Boolean)LBScript.get("interrupted")).booleanValue()) {
+            LocalTime now = LocalTime.now();
+            long elapsed = ChronoUnit.MILLIS.between(startLocal, now);
+            long gapToLeaderMillis = elapsed - leaderMillis;
+            boolean isPositiveGap = gapToLeaderMillis >= 0;
+            global.GAP_FR_2 = gapToLeaderMillis / 1000;
+            if (!isPositiveGap) gapToLeaderMillis = -gapToLeaderMillis;
+
+            if (!wasNegativeGap && !isPositiveGap) {
+                LBControl.sendContentCommand("timer_PURSUIT_minus_2", "setStartTime STARTTIME=" + gapToLeaderMillis + "m");
+                LBControl.sendContentCommand("timer_PURSUIT_minus_2", "setEndTime ENDTIME=0");
+                LBControl.sendContentCommand("timer_PURSUIT_minus_2", "startTimer");
+                LBControl.sendContentCommand("timer_PURSUIT_minus_2", "SetTimerDirection DOWN");
+                LBControl.playContent("timer_PURSUIT_minus_2");
+                LBControl.playContent("MediaText_MINUS_2");
+                wasNegativeGap = true;
+            } else if (wasNegativeGap && isPositiveGap) {
+                LBControl.sendContentCommand("timer_PURSUIT_minus_2", "setEndTime ENDTIME=360000");
+                LBControl.sendContentCommand("timer_PURSUIT_minus_2", "SetTimerDirection UP");
+                LBControl.playContent("MediaText_PLUS_2");
+                break;
+            } else if (!wasNegativeGap && isPositiveGap) {
+                LBControl.sendContentCommand("timer_PURSUIT_minus_2", "setStartTime STARTTIME=" + gapToLeaderMillis + "m");
+                LBControl.sendContentCommand("timer_PURSUIT_minus_2", "setEndTime ENDTIME=360000");
+                LBControl.sendContentCommand("timer_PURSUIT_minus_2", "startTimer");
+                LBControl.sendContentCommand("timer_PURSUIT_minus_2", "SetTimerDirection UP");
+                LBControl.playContent("timer_PURSUIT_minus_2");
+                LBControl.playContent("MediaText_PLUS_2");
+                break;
+            }
+
+            Thread.sleep(1000);
+        }
+        LBControl.playContent("Script_2_LOOP");
+    }
+
+} catch (Exception e) {
+    print("❌ Ошибка: " + e.getMessage());
+    e.printStackTrace();
+}
+
+print("=== Script_2_begin === Завершено");
