@@ -1,0 +1,493 @@
+// ============================================
+// BiathlonUtils.bsh - Общие утилиты для биатлона
+// Версия: 2.0 с кэшированием startlist
+// ============================================
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStreamReader;
+import java.io.BufferedReader;
+import java.net.URL;
+import java.net.HttpURLConnection;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.Locale;
+
+// ============================================
+// ГЛОБАЛЬНАЯ КОНФИГУРАЦИЯ
+// ============================================
+
+JSONObject APP_CONFIG = null;
+
+/**
+ * Загрузка конфигурации из JSON-файла
+ */
+void loadAppConfig(String configPath) throws Exception {
+    File configFile = new File(configPath);
+    if (!configFile.exists()) {
+        throw new Exception("Конфиг не найден: " + configPath);
+    }
+    
+    BufferedReader reader = new BufferedReader(
+        new InputStreamReader(new FileInputStream(configFile), "UTF-8")
+    );
+    StringBuilder sb = new StringBuilder();
+    String line;
+    while ((line = reader.readLine()) != null) {
+        sb.append(line);
+    }
+    reader.close();
+    
+    APP_CONFIG = new JSONObject(sb.toString());
+    logWithTimestamp("✅ Конфигурация загружена из: " + configPath);
+}
+
+/**
+ * Проверка режима работы (HTTP или локальный)
+ */
+boolean isHttpMode() {
+    if (APP_CONFIG == null) return false;
+    
+    String basePath = APP_CONFIG.optString("dataPath", "");
+    if (basePath.isEmpty()) return false;
+    
+    if (!basePath.endsWith("/") && !basePath.endsWith("\\")) {
+        basePath = basePath + "/";
+    }
+    
+    File httpFlag = new File(basePath + "USE_HTTP.flag");
+    return httpFlag.exists();
+}
+
+/**
+ * Определение источника данных (HTTP или локальный файл)
+ */
+String resolveDataSource(String localFileName, String httpEndpoint) {
+    if (APP_CONFIG == null) {
+        throw new RuntimeException("Конфигурация не загружена! Вызовите loadAppConfig() сначала.");
+    }
+    
+    String basePath = APP_CONFIG.optString("dataPath", "");
+    String baseUrl = APP_CONFIG.optString("httpUrl", "");
+    
+    if (basePath.isEmpty() || baseUrl.isEmpty()) {
+        throw new RuntimeException("В config.json отсутствуют dataPath или httpUrl");
+    }
+    
+    if (!basePath.endsWith("/") && !basePath.endsWith("\\")) {
+        basePath = basePath + "/";
+    }
+    if (!baseUrl.endsWith("/")) {
+        baseUrl = baseUrl + "/";
+    }
+    
+    if (isHttpMode()) {
+        return baseUrl + httpEndpoint;
+    } else {
+        return basePath + localFileName;
+    }
+}
+
+// ============================================
+// КЭШИРОВАНИЕ STARTLIST
+// ============================================
+
+// Глобальная переменная для кэша (инициализируется один раз)
+startlistCacheData = null;
+startlistCacheSource = null;
+
+/**
+ * Получить закэшированный startlist (загружается один раз)
+ * @param source - путь к файлу или HTTP endpoint
+ * @return JSONArray с записями startlist
+ */
+JSONArray getCachedStartlist(String source) throws Exception {
+    // Проверяем нужно ли перезагружать (если источник изменился или кэш пуст)
+    if (startlistCacheData == null || !source.equals(startlistCacheSource)) {
+        print("📥 Загрузка startlist в кэш из: " + source);
+        
+        String json = loadData(source);
+        if (json == null || json.trim().isEmpty()) {
+            throw new Exception("Startlist пустой");
+        }
+        
+        JSONObject obj = new JSONObject(json);
+        if (!obj.has("rows")) {
+            throw new Exception("Startlist не содержит массив 'rows'");
+        }
+        
+        startlistCacheData = obj.getJSONArray("rows");
+        startlistCacheSource = source;
+        print("✅ Startlist закэширован: " + startlistCacheData.length() + " записей");
+    }
+    
+    // Возвращаем из кэша
+    return startlistCacheData;
+}
+
+/**
+ * Очистить кэш startlist (для новой гонки)
+ */
+void clearStartlistCache() {
+    startlistCacheData = null;
+    startlistCacheSource = null;
+    print("🗑️ Кэш startlist очищен");
+}
+
+/**
+ * Найти спортсмена в startlist по номеру (bib)
+ * @param bib - номер спортсмена
+ * @param startlistSource - источник данных startlist
+ * @return JSONObject с данными спортсмена или null
+ */
+JSONObject findAthleteInStartlist(String bib, String startlistSource) throws Exception {
+    JSONArray rows = getCachedStartlist(startlistSource);
+    String normalizedBib = normalizeBib(bib);
+    
+    for (int i = 0; i < rows.length(); i++) {
+        JSONObject row = rows.getJSONObject(i);
+        try {
+            String rowBib = normalizeBib(row.opt("bib"));
+            if (rowBib.equals(normalizedBib)) {
+                return row;
+            }
+        } catch (Exception ex) {
+            // Пропускаем некорректные записи
+        }
+    }
+    
+    return null; // не найден
+}
+
+// ============================================
+// ЗАГРУЗКА ДАННЫХ
+// ============================================
+
+/**
+ * Универсальная загрузка данных (HTTP или локальный файл)
+ */
+String loadData(String source) throws Exception {
+    if (source.startsWith("http://") || source.startsWith("https://")) {
+        return loadDataFromHttp(source);
+    } else {
+        return loadDataFromFile(source);
+    }
+}
+
+/**
+ * Загрузка из HTTP
+ */
+String loadDataFromHttp(String urlString) throws Exception {
+    URL url = new URL(urlString);
+    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+    conn.setRequestMethod("GET");
+    conn.setConnectTimeout(5000);
+    conn.setReadTimeout(5000);
+    
+    int responseCode = conn.getResponseCode();
+    if (responseCode != 200) {
+        throw new Exception("HTTP ошибка: " + responseCode);
+    }
+    
+    BufferedReader reader = new BufferedReader(
+        new InputStreamReader(conn.getInputStream(), "UTF-8")
+    );
+    StringBuilder sb = new StringBuilder();
+    String line;
+    while ((line = reader.readLine()) != null) {
+        sb.append(line);
+    }
+    reader.close();
+    conn.disconnect();
+    
+    return sb.toString();
+}
+
+/**
+ * Загрузка из локального файла
+ */
+String loadDataFromFile(String filePath) throws Exception {
+    File file = new File(filePath);
+    if (!file.exists()) {
+        throw new Exception("Файл не найден: " + filePath);
+    }
+    
+    BufferedReader reader = new BufferedReader(
+        new InputStreamReader(new FileInputStream(file), "UTF-8")
+    );
+    StringBuilder sb = new StringBuilder();
+    String line;
+    while ((line = reader.readLine()) != null) {
+        sb.append(line);
+    }
+    reader.close();
+    
+    return sb.toString();
+}
+
+// ============================================
+// ФОРМАТИРОВАНИЕ ВРЕМЕНИ
+// ============================================
+
+/**
+ * Универсальное форматирование времени (для лидера и не-лидера)
+ */
+String formatTimeUnified(String rawValue, boolean isLeader) {
+    if (rawValue == null || rawValue.trim().isEmpty()) {
+        return "";
+    }
+    
+    String trimmed = rawValue.trim();
+    
+    // DNF/DNS
+    if (trimmed.equalsIgnoreCase("DNF") || trimmed.equalsIgnoreCase("DNS")) {
+        return trimmed.toUpperCase();
+    }
+    
+    long millis = parseDurationMillis(trimmed);
+    if (millis == -1) {
+        return trimmed; // возвращаем как есть, если не удалось распарсить
+    }
+    
+    if (isLeader) {
+        // Лидер: MM:SS.d
+        return formatDurationForDisplay(millis, false);
+    } else {
+        // Не-лидер: +SS.d
+        return formatDurationForDisplay(millis, true);
+    }
+}
+
+/**
+ * Форматирование gap с плюсом
+ */
+String formatGapWithPlus(String gapStr) {
+    if (gapStr == null || gapStr.trim().isEmpty()) {
+        return "";
+    }
+    
+    long millis = parseDurationMillis(gapStr);
+    if (millis == -1) {
+        return gapStr;
+    }
+    
+    return formatDurationForDisplay(millis, true);
+}
+
+/**
+ * Форматирование длительности для отображения
+ * @param millis - миллисекунды
+ * @param withPlus - добавлять ли "+" в начале
+ */
+String formatDurationForDisplay(long millis, boolean withPlus) {
+    if (millis < 0) {
+        return "";
+    }
+    
+    long totalSeconds = millis / 1000;
+    long minutes = totalSeconds / 60;
+    long seconds = totalSeconds % 60;
+    long tenths = (millis % 1000) / 100;
+    
+    String result;
+    if (minutes > 0) {
+        result = String.format(Locale.US, "%d:%02d.%d", minutes, seconds, tenths);
+    } else {
+        result = String.format(Locale.US, "%d.%d", seconds, tenths);
+    }
+    
+    if (withPlus) {
+        result = "+" + result;
+    }
+    
+    return result;
+}
+
+/**
+ * Парсинг строки времени в миллисекунды
+ * Поддерживаемые форматы:
+ * - "12:34.5" или "12:34.56"
+ * - "34.5" или "34.56"
+ * - "12:34:56.789"
+ */
+long parseDurationMillis(String timeStr) {
+    if (timeStr == null || timeStr.trim().isEmpty()) {
+        return -1;
+    }
+    
+    String s = timeStr.trim();
+    
+    // Убираем "+" если есть
+    if (s.startsWith("+")) {
+        s = s.substring(1).trim();
+    }
+    
+    try {
+        // Формат: "MM:SS.d" или "MM:SS.dd"
+        if (s.contains(":") && s.contains(".")) {
+            String[] parts = s.split(":");
+            if (parts.length == 2) {
+                long minutes = Long.parseLong(parts[0]);
+                String[] secParts = parts[1].split("\\.");
+                long seconds = Long.parseLong(secParts[0]);
+                long fraction = 0;
+                if (secParts.length > 1) {
+                    String fracStr = secParts[1];
+                    if (fracStr.length() == 1) {
+                        fraction = Long.parseLong(fracStr) * 100; // десятые -> милли
+                    } else if (fracStr.length() == 2) {
+                        fraction = Long.parseLong(fracStr) * 10; // сотые -> милли
+                    } else {
+                        fraction = Long.parseLong(fracStr.substring(0, 3)); // берём первые 3 цифры
+                    }
+                }
+                return minutes * 60000 + seconds * 1000 + fraction;
+            }
+            // Формат: "HH:MM:SS.ddd"
+            if (parts.length == 3) {
+                long hours = Long.parseLong(parts[0]);
+                long minutes = Long.parseLong(parts[1]);
+                String[] secParts = parts[2].split("\\.");
+                long seconds = Long.parseLong(secParts[0]);
+                long millis = 0;
+                if (secParts.length > 1) {
+                    String fracStr = secParts[1];
+                    if (fracStr.length() == 1) {
+                        millis = Long.parseLong(fracStr) * 100;
+                    } else if (fracStr.length() == 2) {
+                        millis = Long.parseLong(fracStr) * 10;
+                    } else {
+                        millis = Long.parseLong(fracStr.substring(0, 3));
+                    }
+                }
+                return hours * 3600000 + minutes * 60000 + seconds * 1000 + millis;
+            }
+        }
+        
+        // Формат: "SS.d" или "SS.dd"
+        if (s.contains(".")) {
+            String[] parts = s.split("\\.");
+            long seconds = Long.parseLong(parts[0]);
+            long fraction = 0;
+            if (parts.length > 1) {
+                String fracStr = parts[1];
+                if (fracStr.length() == 1) {
+                    fraction = Long.parseLong(fracStr) * 100;
+                } else if (fracStr.length() == 2) {
+                    fraction = Long.parseLong(fracStr) * 10;
+                } else {
+                    fraction = Long.parseLong(fracStr.substring(0, 3));
+                }
+            }
+            return seconds * 1000 + fraction;
+        }
+        
+        // Формат: только секунды "123"
+        long seconds = Long.parseLong(s);
+        return seconds * 1000;
+        
+    } catch (Exception e) {
+        logWithTimestamp("⚠️ Не удалось распарсить время: '" + timeStr + "' - " + e.getMessage());
+        return -1;
+    }
+}
+
+/**
+ * Парсинг времени старта (LocalTime)
+ */
+LocalTime parseLocalTime(String timeStr) {
+    if (timeStr == null || timeStr.trim().isEmpty()) {
+        return null;
+    }
+    
+    String s = timeStr.trim();
+    
+    try {
+        // HH:mm:ss.SSS
+        if (s.contains(".")) {
+            return LocalTime.parse(s, DateTimeFormatter.ofPattern("HH:mm:ss.SSS"));
+        }
+        // HH:mm:ss
+        if (s.split(":").length == 3) {
+            return LocalTime.parse(s, DateTimeFormatter.ofPattern("HH:mm:ss"));
+        }
+        // HH:mm
+        if (s.split(":").length == 2) {
+            return LocalTime.parse(s, DateTimeFormatter.ofPattern("HH:mm"));
+        }
+    } catch (DateTimeParseException e) {
+        logWithTimestamp("⚠️ Не удалось распарсить LocalTime: '" + timeStr + "' - " + e.getMessage());
+    }
+    
+    return null;
+}
+
+// ============================================
+// РАБОТА С НОМЕРАМИ (BIB)
+// ============================================
+
+/**
+ * Нормализация номера спортсмена
+ */
+String normalizeBib(Object bibObj) {
+    if (bibObj == null) {
+        return "";
+    }
+    
+    String bib = String.valueOf(bibObj).trim();
+    
+    // Удаляем leading zeros
+    try {
+        int num = Integer.parseInt(bib);
+        return String.valueOf(num);
+    } catch (NumberFormatException e) {
+        return bib;
+    }
+}
+
+/**
+ * Проверка валидности номера
+ */
+boolean isValidBib(String bib) {
+    if (bib == null || bib.trim().isEmpty()) {
+        return false;
+    }
+    
+    try {
+        int num = Integer.parseInt(bib.trim());
+        return num > 0;
+    } catch (NumberFormatException e) {
+        return false;
+    }
+}
+
+// ============================================
+// ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
+// ============================================
+
+/**
+ * Получение обработанного времени из записи
+ */
+String getProcessedTime(JSONObject row) {
+    // Можно добавить дополнительную логику обработки времени
+    return row.optString("time", "").trim();
+}
+
+/**
+ * Логирование с timestamp
+ */
+void logWithTimestamp(String message) {
+    String timestamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS").format(new Date());
+    print("[" + timestamp + "] " + message);
+}
+
+// ============================================
+// ИНИЦИАЛИЗАЦИЯ
+// ============================================
+
+logWithTimestamp("✅ BiathlonUtils.bsh v2.0 загружен (с кэшированием)");
