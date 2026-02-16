@@ -1,0 +1,168 @@
+// ============================================
+// 2_FRONTIER - Результаты после 2-й стрельбы (SPRINT)
+// Топ-10 спортсменов с позицией, именем и временем
+// Версия: 3.0 - обновлено для BiathlonUtils v2.0
+// ============================================
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+// === ЗАГРУЗКА ОБЩИХ УТИЛИТ ===
+source("C:/ClassX_Applications_v8/shared/script/BIATHLON/BiathlonUtils.bsh");
+
+// === ИНИЦИАЛИЗАЦИЯ LBScript ===
+java.util.HashMap myLBScript = null;
+try {
+    myLBScript = (java.util.HashMap) LBScript;
+} catch(Exception ex) {
+    myLBScript = new java.util.HashMap();
+}
+if (myLBScript.get("interrupted") == null) {
+    myLBScript.put("interrupted", Boolean.FALSE);
+}
+LBScript = myLBScript;
+
+print("=== 2_FRONTIER === Инициализация");
+
+// === ЧТЕНИЕ КОНФИГУРАЦИИ ===
+final String CONFIG_PATH = "C:/BIATHLON/2026/SPRINT/config.json";
+try { 
+    loadAppConfig(CONFIG_PATH); 
+} catch (Throwable e) { 
+    print("⚠️ loadAppConfig: " + e.getMessage()); 
+}
+
+String dataSource = resolveDataSource("shooting2.json", "results/shooting2");
+
+// === ПАРАМЕТРЫ ШАБЛОНА ===
+final String TEMPLATE_NAME = "2_FRONTIER";
+final int MAX_ATHLETES = 10;
+
+try {
+    // Загрузка данных
+    String jsonString = null;
+    try { 
+        jsonString = loadData(dataSource); 
+    } catch (Exception e) {
+        print("❌ Не удалось загрузить данные: " + e.getMessage());
+        return;
+    }
+
+    if (jsonString == null || jsonString.trim().isEmpty()) {
+        print("⚠️ Получены пустые данные");
+        return;
+    }
+
+    JSONObject jsonObject = null;
+    try { 
+        jsonObject = new JSONObject(jsonString); 
+    } catch (Exception je) {
+        print("❌ Ошибка разбора JSON: " + je.getMessage());
+        return;
+    }
+
+    if (!jsonObject.has("rows")) {
+        print("⚠️ В JSON отсутствует массив 'rows'");
+        return;
+    }
+
+    JSONArray rows = jsonObject.getJSONArray("rows");
+
+    // Подготовим массивы для батчевой записи
+    String[] ranks = new String[MAX_ATHLETES];
+    String[] names = new String[MAX_ATHLETES];
+    String[] times = new String[MAX_ATHLETES];
+    boolean[] visible = new boolean[MAX_ATHLETES];
+    
+    for (int i = 0; i < MAX_ATHLETES; i++) { 
+        ranks[i] = ""; 
+        names[i] = ""; 
+        times[i] = ""; 
+        visible[i] = false; 
+    }
+
+    // Заполняем массивы
+    int writePos = 0;
+    for (int i = 0; i < rows.length() && writePos < MAX_ATHLETES; i++) {
+        JSONObject row = rows.getJSONObject(i);
+
+        String rank = row.optString("rank", "").trim();
+        String firstname = row.optString("firstname", "").trim();
+        String lastname = row.optString("lastname", "").trim().toUpperCase();
+        String region = row.optString("Region", "").trim();
+
+        // DNS/DNF
+        boolean isDNF = false;
+        try {
+            if (row.has("DNF")) {
+                Object v = row.get("DNF");
+                if (v instanceof Boolean) {
+                    isDNF = ((Boolean)v).booleanValue();
+                } else {
+                    isDNF = "1".equals(String.valueOf(v)) || "true".equalsIgnoreCase(String.valueOf(v));
+                }
+            }
+            if (!isDNF && row.has("DNS")) {
+                Object v2 = row.get("DNS");
+                if (v2 instanceof Boolean) {
+                    isDNF = ((Boolean)v2).booleanValue();
+                } else {
+                    isDNF = "1".equals(String.valueOf(v2)) || "true".equalsIgnoreCase(String.valueOf(v2));
+                }
+            }
+        } catch (Throwable t) {
+            // ignore
+        }
+
+        String timeValue = "";
+        if (isDNF) {
+            timeValue = "DNF";
+        } else {
+            boolean isLeader = "1".equals(rank) || (i == 0);
+            String rawTime = isLeader ? row.optString("time", "") : row.optString("gap", "");
+            timeValue = formatTimeUnified(rawTime, isLeader);
+        }
+
+        String combinedValue = (firstname + " " + lastname).trim();
+        if (!region.isEmpty()) {
+            combinedValue += " (" + region + ")";
+        }
+
+        if (rank == null || rank.isEmpty()) {
+            continue;
+        }
+
+        ranks[writePos] = rank;
+        names[writePos] = combinedValue;
+        times[writePos] = timeValue;
+        visible[writePos] = true;
+
+        writePos++;
+    }
+
+    // Батчевая запись значений
+    for (int j = 0; j < MAX_ATHLETES; j++) {
+        int p = j + 1;
+        try {
+            LBControl.setTemplateObjectValue(TEMPLATE_NAME, "NUMBER_" + p, ranks[j]);
+            LBControl.setTemplateObjectValue(TEMPLATE_NAME, "NAME_" + p, names[j]);
+            LBControl.setTemplateObjectValue(TEMPLATE_NAME, "TIME_" + p, times[j]);
+        } catch (Exception e) {
+            print("⚠️ Ошибка записи позиции " + p + ": " + e.getMessage());
+        }
+    }
+
+    // Применяем видимость
+    for (int j = 0; j < MAX_ATHLETES; j++) {
+        int p = j + 1;
+        try { 
+            LBControl.setTemplateObjectVisible(TEMPLATE_NAME, "Group_" + p, visible[j]); 
+        } catch (Exception e) {}
+    }
+
+    print("✅ 2_FRONTIER: данные применены успешно");
+
+} catch (Exception e) {
+    print("❌ 2_FRONTIER: ошибка: " + e.getMessage());
+    e.printStackTrace();
+}
