@@ -1,0 +1,191 @@
+// ============================================
+// TOP_PLAYER_1_ETAP - Лидеры после 1-й стрельбы (SPRINT)
+// Версия: 3.0 - обновлено для BiathlonUtils v2.0
+// ============================================
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+// === ЗАГРУЗКА ОБЩИХ УТИЛИТ ===
+source("C:/ClassX_Applications_v8/shared/script/BIATHLON/BiathlonUtils.bsh");
+
+// === ИНИЦИАЛИЗАЦИЯ LBScript ===
+java.util.HashMap myLBScript = null;
+try {
+    myLBScript = (java.util.HashMap) LBScript;
+} catch(Exception ex) {
+    myLBScript = new java.util.HashMap();
+}
+if (myLBScript.get("interrupted") == null) {
+    myLBScript.put("interrupted", Boolean.FALSE);
+}
+LBScript = myLBScript;
+
+print("=== TOP_PLAYER_1_ETAP === Инициализация");
+
+// === ЧТЕНИЕ КОНФИГУРАЦИИ ===
+final String CONFIG_PATH = "C:/BIATHLON/2026/SPRINT/config.json";
+
+try {
+    loadAppConfig(CONFIG_PATH);
+} catch (Exception ce) {
+    print("❌ Ошибка загрузки config.json: " + ce.getMessage());
+    throw ce;
+}
+
+String dataSource = resolveDataSource("shooting1.json", "results/shooting1");
+
+// === ПАРАМЕТРЫ ШАБЛОНА ===
+final String TEMPLATE_NAME = "TOP_PLAYER_1_ETAP_PURSUIT";
+final int MAX_ATHLETES = 9;
+final int UPDATE_INTERVAL_MS = 1000;
+
+long lastHeartbeatTime = System.currentTimeMillis();
+int updateCount = 0;
+
+// Вспомогательная очистка шаблона — батчем
+void clearTemplateFields(String template, int maxAth) {
+    try {
+        String[] emptyVals = new String[maxAth];
+        boolean[] vis = new boolean[maxAth];
+        for (int i=0; i<maxAth; i++) { 
+            emptyVals[i] = ""; 
+            vis[i] = false; 
+        }
+        
+        for (int j=0; j<maxAth; j++) {
+            try {
+                LBControl.setTemplateObjectValue(template, "Number_" + (j+1), emptyVals[j]);
+                LBControl.setTemplateObjectValue(template, "Surname_" + (j+1), emptyVals[j]);
+                LBControl.setTemplateObjectValue(template, "Time_" + (j+1), emptyVals[j]);
+            } catch (Exception e) {
+                print("⚠️ clearTemplateFields: ошибка записи значений для позиции " + (j+1) + ": " + e.getMessage());
+            }
+        }
+        
+        for (int j=0; j<maxAth; j++) {
+            try {
+                LBControl.setTemplateObjectVisible(template, "Group_" + (j+1), vis[j]);
+            } catch (Exception e) {
+                print("⚠️ clearTemplateFields: ошибка видимости для Group_" + (j+1) + ": " + e.getMessage());
+            }
+        }
+    } catch (Exception e) {
+        print("⚠️ clearTemplateFields: " + e.getMessage());
+    }
+}
+
+// === ОСНОВНОЙ КОД ===
+clearTemplateFields(TEMPLATE_NAME, MAX_ATHLETES);
+
+try {
+    while (!((Boolean)LBScript.get("interrupted")).booleanValue()) {
+        try {
+            updateCount++;
+            
+            // Загрузка данных с проверками
+            String jsonString = loadData(dataSource);
+            if (jsonString == null || jsonString.trim().isEmpty()) {
+                Thread.sleep(UPDATE_INTERVAL_MS);
+                continue;
+            }
+            
+            JSONObject jsonObject = new JSONObject(jsonString);
+            if (!jsonObject.has("rows")) {
+                Thread.sleep(UPDATE_INTERVAL_MS);
+                continue;
+            }
+            
+            JSONArray rows = jsonObject.getJSONArray("rows");
+            int displayCount = 0;
+
+            // Батч-массивы для записи (уменьшаем мерцание)
+            String[] numberVals = new String[MAX_ATHLETES];
+            String[] surnameVals = new String[MAX_ATHLETES];
+            String[] timeVals = new String[MAX_ATHLETES];
+            boolean[] visible = new boolean[MAX_ATHLETES];
+            for (int k=0; k<MAX_ATHLETES; k++) { 
+                numberVals[k]=""; 
+                surnameVals[k]=""; 
+                timeVals[k]=""; 
+                visible[k]=false; 
+            }
+
+            for (int i = 0; i < Math.min(rows.length(), MAX_ATHLETES); i++) {
+                JSONObject athlete = rows.getJSONObject(i);
+                
+                String firstname = athlete.optString("firstname", "").trim();
+                String lastname = athlete.optString("lastname", "").trim().toUpperCase();
+                
+                // Проверка DNF
+                boolean isDNF = athlete.has("DNF") && athlete.optBoolean("DNF", false);
+                String timeValue;
+                boolean isLeader = (i == 0);
+                
+                if (isDNF) {
+                    timeValue = "DNF";
+                } else if (isLeader) {
+                    timeValue = athlete.optString("time", "");
+                } else {
+                    timeValue = athlete.optString("gap", "");
+                }
+                
+                if (!firstname.isEmpty() && !lastname.isEmpty() && !timeValue.isEmpty()) {
+                    displayCount++;
+                    String formattedTime = formatTimeUnified(timeValue, isLeader);
+                    
+                    int idx = displayCount - 1;
+                    numberVals[idx] = String.valueOf(displayCount);
+                    surnameVals[idx] = firstname + " " + lastname;
+                    timeVals[idx] = formattedTime;
+                    visible[idx] = true;
+                }
+            }
+            
+            // Записываем поля батчем
+            for (int j = 0; j < MAX_ATHLETES; j++) {
+                try {
+                    LBControl.setTemplateObjectValue(TEMPLATE_NAME, "Number_" + (j+1), numberVals[j]);
+                    LBControl.setTemplateObjectValue(TEMPLATE_NAME, "Surname_" + (j+1), surnameVals[j]);
+                    LBControl.setTemplateObjectValue(TEMPLATE_NAME, "Time_" + (j+1), timeVals[j]);
+                } catch (Exception e) {
+                    print("⚠️ Ошибка установки значений для позиции " + (j+1) + ": " + e.getMessage());
+                }
+            }
+            
+            // Применяем видимость батчем
+            for (int j = 0; j < MAX_ATHLETES; j++) {
+                try {
+                    LBControl.setTemplateObjectVisible(TEMPLATE_NAME, "Group_" + (j+1), visible[j]);
+                } catch (Exception e) {
+                    print("⚠️ Ошибка установки видимости Group_" + (j+1) + ": " + e.getMessage());
+                }
+            }
+            
+            // Heartbeat лог каждую минуту
+            long currentTimeMillis = System.currentTimeMillis();
+            if (currentTimeMillis - lastHeartbeatTime >= 60000) {
+                print("✓ Активен. Обновлений: " + updateCount + ", спортсменов: " + displayCount);
+                lastHeartbeatTime = currentTimeMillis;
+            }
+            
+            Thread.sleep(UPDATE_INTERVAL_MS);
+            
+        } catch (InterruptedException e) {
+            print("Скрипт прерван");
+            break;
+        } catch (Exception e) {
+            print("❌ Ошибка: " + e.getMessage() + ", ждём 5 сек...");
+            e.printStackTrace();
+            Thread.sleep(5000);
+        }
+    }
+} catch (Exception e) {
+    print("❌ Критическая ошибка: " + e.getMessage());
+    e.printStackTrace();
+} finally {
+    try { 
+        clearTemplateFields(TEMPLATE_NAME, MAX_ATHLETES); 
+    } catch (Exception e) {}
+    print("✅ TOP_PLAYER_1_ETAP завершен");
+}
